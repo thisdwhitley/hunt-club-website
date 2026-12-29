@@ -3,20 +3,21 @@ name: Daily Weather Collection
 on:
   schedule:
     # 8:00 AM EST = 1:00 PM UTC (EST is UTC-5)
-    # Run Monday through Sunday for continuous data collection
+    # GitHub can start this many hours late. Each run also collects any of the last
+    # 14 days that are missing, so a late or dropped run is made up by the next one.
     - cron: '0 13 * * *'
   
   workflow_dispatch:
     inputs:
       target_date:
-        description: 'Target date for collection (YYYY-MM-DD). Leave empty for yesterday.'
+        description: 'Collect only this date (YYYY-MM-DD). Leave empty for yesterday plus any missed days.'
         required: false
         type: string
-      force_collection:
-        description: 'Force collection even if data already exists'
+      lookback_days:
+        description: 'How many days back to check for missing weather (ignored if a date is given)'
         required: false
-        type: boolean
-        default: false
+        type: string
+        default: '14'
 
 env:
   NODE_VERSION: '18'
@@ -58,7 +59,6 @@ jobs:
         run: |
           echo "🌤️ Starting weather collection for: ${{ steps.date.outputs.target_date }}"
           echo "⏰ Collection timestamp: ${{ steps.date.outputs.collection_timestamp }}"
-          echo "🔧 Force collection: ${{ github.event.inputs.force_collection || 'false' }}"
           echo "📍 Property location: 36.42723577, -79.51088069"
           
       - name: Test API connectivity
@@ -93,83 +93,20 @@ jobs:
           "
           
       - name: Collect weather data
-        id: collection
         env:
           WEATHER_API_KEY: ${{ secrets.WEATHER_API_KEY }}
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          ONLY_DATE: ${{ github.event.inputs.target_date }}
+          END_DATE: ${{ steps.date.outputs.target_date }}
+          LOOKBACK_DAYS: ${{ github.event.inputs.lookback_days || '14' }}
         run: |
-          echo "🌤️ Starting weather data collection..."
-          
-          # Create collection script
-          cat > collect_weather.js << 'EOF'
-          const { WeatherCollectionService } = require('./src/lib/weather/weather-service.js');
-          
-          async function collectWeather() {
-            const targetDate = process.argv[2];
-            const forceCollection = process.argv[3] === 'true';
-            
-            console.log(`📅 Target date: ${targetDate}`);
-            console.log(`🔧 Force collection: ${forceCollection}`);
-            
-            try {
-              const service = new WeatherCollectionService();
-              
-              // Check if data exists and handle force collection
-              if (!forceCollection) {
-                const existingData = await service.checkExistingData(targetDate);
-                if (existingData) {
-                  console.log(`⚠️ Data already exists for ${targetDate}`);
-                  console.log('✅ Skipping collection (use force_collection to override)');
-                  process.exit(0);
-                }
-              }
-              
-              const result = await service.collectDailyWeather(targetDate);
-              
-              if (result.success) {
-                console.log('✅ Weather collection completed successfully');
-                console.log(`📊 Quality score: ${result.dataQualityScore}`);
-                console.log(`⚡ API response time: ${result.apiResponseTime}ms`);
-                
-                if (result.weatherData) {
-                  console.log(`🌡️ Temperature range: ${result.weatherData.tempmin}°F - ${result.weatherData.tempmax}°F`);
-                  
-                  if (result.weatherData.temp_dawn) {
-                    console.log(`🌅 Dawn temperature: ${result.weatherData.temp_dawn}°F`);
-                  }
-                  if (result.weatherData.temp_dusk) {
-                    console.log(`🌆 Dusk temperature: ${result.weatherData.temp_dusk}°F`);
-                  }
-                }
-                
-                // Output for GitHub Actions
-                console.log('::set-output name=status::success');
-                console.log(`::set-output name=quality_score::${result.dataQualityScore}`);
-                console.log(`::set-output name=api_response_time::${result.apiResponseTime}`);
-              } else {
-                console.error('❌ Weather collection failed');
-                console.error('Errors:', result.errors);
-                
-                console.log('::set-output name=status::failed');
-                console.log(`::set-output name=errors::${result.errors?.join(', ') || 'Unknown error'}`);
-                process.exit(1);
-              }
-              
-            } catch (error) {
-              console.error('❌ Collection script error:', error.message);
-              console.log('::set-output name=status::error');
-              console.log(`::set-output name=errors::${error.message}`);
-              process.exit(1);
-            }
-          }
-          
-          collectWeather();
-          EOF
-          
-          # Run the collection
-          node collect_weather.js "${{ steps.date.outputs.target_date }}" "${{ github.event.inputs.force_collection || 'false' }}"
-          
+          if [ -n "$ONLY_DATE" ]; then
+            node scripts/collect-weather.js --date "$ONLY_DATE"
+          else
+            node scripts/collect-weather.js --end "$END_DATE" --lookback "$LOOKBACK_DAYS"
+          fi
+
       - name: Verify data storage
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
@@ -273,11 +210,6 @@ jobs:
           
           checkLogs();
           "
-          
-      - name: Cleanup temporary files
-        if: always()
-        run: |
-          rm -f collect_weather.js
           
       - name: Report success
         if: success()

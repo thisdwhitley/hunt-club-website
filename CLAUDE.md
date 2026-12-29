@@ -753,6 +753,8 @@ Weather on hunt cards comes entirely from `daily_weather_snapshots` — the hunt
 
 If records are ever missing weather, run `SELECT * FROM backfill_hunt_weather_data()` in the Supabase SQL editor.
 
+That only copies existing snapshots. If the snapshot itself is missing, the daily GitHub Action (`daily-weather-collection.yml` -> `scripts/collect-weather.js`) collects any gap in the last 14 days on its next run. For older gaps, run the workflow manually with a larger `lookback_days`.
+
 **Moon illumination — `moon_illumination` is phase position, not percentage:**
 The `moon_illumination` field (and `moonphase` in `daily_weather_snapshots`) stores a 0–1 cycle position (0 = new moon, 0.5 = full moon), NOT illumination percentage. To display as illumination:
 ```typescript
